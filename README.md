@@ -88,6 +88,47 @@ adsync sync episode.mkv ad_track.m4a -o episode.with-ad.mkv
 
 Open the resulting MKV in VLC, MPV, Plex, or Jellyfin and select the "Audio Description" track.
 
+### Optional Rust acceleration
+
+I rewrote a few loops in Rust at 3 AM because I felt like it. Was there any real need? Nope. And while we're here, why not try [a little assembly](native/examples/avx2.rs) too?
+
+Python still runs the pipeline. The Rust extension finds peaks in the audio fingerprint,
+normalizes CPU correlations and renders the retimed samples. It works with or without CUDA.
+The standard install uses NumPy and SciPy and needs no Rust compiler.
+
+On 64-bit Windows with x64 Python, download both wheels from the
+[v1.42 release](https://github.com/JohnnyTheCoder1/ADSync/releases/tag/v1.42).
+Open a terminal in the download folder and run
+
+```powershell
+python -m pip install adsync-1.42-py3-none-any.whl adsync_native-1.42.0-cp310-abi3-win_amd64.whl
+adsync devices
+```
+
+To build the extension yourself, install a stable Rust toolchain and run these
+commands from the repository root in the same Python environment as ADSync.
+
+```bash
+python -m pip install ./native
+adsync devices
+```
+
+Look for `Rust CPU acceleration: enabled`. Set `ADSYNC_NATIVE=0` before starting ADSync
+to compare against the Python path. Reinstall `./native` after changing the Rust code.
+To measure render time and peak memory on generated audio, run
+`python tools/benchmark_native.py`. Add `--operation fingerprint` to test fingerprinting.
+
+The assembly experiment runs separately. On an x86-64 CPU with AVX2, this command
+compares it with LLVM on consecutive samples and checks the output bit for bit.
+
+```bash
+cargo run --release --manifest-path native/Cargo.toml --example avx2
+```
+
+ADSync v1.42 changes the timing map around inserted recaps. Season runs treat
+receipts from 0.1.0 as stale and leave existing outputs in place unless you use
+`--overwrite`. Use a new output folder to compare both versions.
+
 ### CUDA acceleration
 
 For an NVIDIA GPU, install the optional CUDA backend:
