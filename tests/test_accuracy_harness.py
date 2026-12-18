@@ -12,6 +12,15 @@ HARNESS = Path(__file__).resolve().parents[1] / "tools" / "accuracy_harness.py"
 
 
 class AccuracyHarnessTests(unittest.TestCase):
+    def test_scoring_uses_the_integer_sample_rate_sent_to_ffmpeg(self):
+        make_scenarios = runpy.run_path(str(HARNESS))["make_scenarios"]
+        for sr, drift, pal in ((44100, 44109, 45938), (48000, 48010, 50000)):
+            scenarios = {s.name: s for s in make_scenarios(7200, sr)}
+            for name, actual in (("drift200", drift), ("pal425", pal)):
+                sc = scenarios[name]
+                self.assertIn(f"asetrate={actual},aresample={sr}", sc.filter_complex)
+                self.assertAlmostEqual(sc.truth(7000), 7000 * actual / sr)
+
     def test_scores_report_anchors_from_ad_time_to_video_time(self) -> None:
         harness = runpy.run_path(str(HARNESS))
         make_scenarios = harness["make_scenarios"]

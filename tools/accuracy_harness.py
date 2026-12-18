@@ -45,7 +45,7 @@ class Scenario:
     expect_success: bool = True
 
 
-def make_scenarios(dur: float) -> list[Scenario]:
+def make_scenarios(dur: float, ad_sr: int = 44100) -> list[Scenario]:
     """Edit scenarios over a base pair of *dur* seconds, content-aligned at 0."""
     s: list[Scenario] = []
 
@@ -130,20 +130,21 @@ def make_scenarios(dur: float) -> list[Scenario]:
         truth=truth_insert,
     ))
 
-    rate = 1.0002  # 200 ppm clock drift (pitch shifts with it, like real clocks)
+    # asetrate takes whole hertz. Score the actual clock used to generate the file.
+    drift_hz = round(ad_sr * 1.0002)
     s.append(Scenario(
         name="drift200",
-        description="200 ppm clock drift (asetrate)",
-        filter_complex=f"[0:a]asetrate=44100*{rate},aresample=44100[out]",
-        truth=lambda t: t * rate,
+        description=f"{(drift_hz / ad_sr - 1) * 1e6:.1f} ppm clock drift (asetrate)",
+        filter_complex=f"[0:a]asetrate={drift_hz},aresample={ad_sr}[out]",
+        truth=lambda t: t * drift_hz / ad_sr,
     ))
 
-    pal = 25.0 / 24.0  # PAL transfer: AD plays 4.27% fast, pitch up
+    pal_hz = round(ad_sr * 25 / 24)
     s.append(Scenario(
         name="pal425",
         description="PAL-speed AD (25/24 fast, pitch up) — auto speed correction",
-        filter_complex=f"[0:a]asetrate=44100*{pal},aresample=44100[out]",
-        truth=lambda t: t * pal,
+        filter_complex=f"[0:a]asetrate={pal_hz},aresample={ad_sr}[out]",
+        truth=lambda t: t * pal_hz / ad_sr,
     ))
 
     late_at, late_len = dur * 0.88, 15.0
@@ -237,10 +238,10 @@ def run_scenario(
     finally:
         res.elapsed_s = time.perf_counter() - t0
 
-    rep = json.loads(report_path.read_text())
+    rep = json.loads(report_path.read_text(encoding="utf-8"))
     res.mode = rep["mode"]
     res.confidence = rep["confidence"]
-    res.flagged = rep["confidence"] < 0.70
+    res.flagged = rep["confidence"] < 0.70 or rep.get("identity_check", {}).get("status") == "fail"
     res.warnings = rep.get("warnings", [])
     res.global_offset = rep.get("global_offset") or 0.0
     if sc.name == "clean":
@@ -278,7 +279,7 @@ def run_scenario(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--video", required=True, type=Path, help="Content-aligned video-audio file")
-    ap.add_argument("--ad", required=True, type=Path, help="Content-aligned AD base audio (44.1 kHz)")
+    ap.add_argument("--ad", required=True, type=Path, help="Content-aligned AD base audio")
     ap.add_argument("--workdir", required=True, type=Path)
     ap.add_argument("--scenarios", nargs="*", help="Subset of scenario names")
     ap.add_argument("--json-out", type=Path, help="Write results JSON here")
@@ -289,13 +290,20 @@ def main() -> None:
 
     probe = subprocess.run(
         ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(args.video)],
-        capture_output=True, text=True, check=True,
+        capture_output=True, check=True,
     )
     dur = float(json.loads(probe.stdout)["format"]["duration"])
 
-    scenarios = make_scenarios(dur)
+    rate = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate",
+        "-of", "csv=p=0", str(args.ad),
+    ])
+    scenarios = make_scenarios(dur, int(rate))
     if args.scenarios:
         wanted = set(args.scenarios)
+        unknown = wanted.difference(s.name for s in scenarios)
+        if unknown:
+            ap.error(f"Unknown scenarios: {', '.join(sorted(unknown))}")
         scenarios = [s for s in scenarios if s.name in wanted]
 
     # Clean runs first: it calibrates the base pair's inherent offset
@@ -329,12 +337,14 @@ def main() -> None:
         else:
             print(
                 f"{r.name:<10} {r.mode:<7} {r.confidence:>5.2f} "
-                f"{r.median_ms:>7.1f}m {r.p95_ms:>7.1f}m {r.pct_within_50ms:>6.0f}% {r.elapsed_s:>5.0f}s"
+                f"{r.median_ms:>6.1f}ms {r.p95_ms:>6.1f}ms {r.pct_within_50ms:>6.0f}% {r.elapsed_s:>5.0f}s"
             )
 
     if args.json_out:
         args.json_out.write_text(json.dumps([r.__dict__ for r in results], indent=2, default=str))
         print(f"\nresults → {args.json_out}")
+    if any(r.error for r in results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
