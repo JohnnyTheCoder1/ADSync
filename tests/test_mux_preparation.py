@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from adsync.media.mux import mux_ad_file, mux_ad_track
-from adsync.media.prep import pick_audio_stream, prep_video
+from adsync.media.prep import pick_ad_stream, pick_audio_stream, prep_video
 from adsync.media.probe import probe
 from adsync.utils.subprocesses import _find_binary
 
@@ -93,6 +93,8 @@ def test_single_pass_matches_prep_then_mux_without_changing_video_or_ad(source_m
     assert [stream["channels"] for stream in audio] == [2, 1]
     assert [stream["tags"]["language"] for stream in audio] == ["eng", "eng"]
     assert audio[0]["disposition"]["default"] == 1
+    assert audio[1]["disposition"]["visual_impaired"] == 1
+    assert audio[1]["disposition"]["default"] == 0
     assert audio[1]["tags"]["title"] == "Audio Description"
     assert audio[0]["codec_name"] == ("opus" if original_channels == 6 else "flac")
     assert _stream_hash(direct, "0:v:0") == _stream_hash(source, "0:v:0")
@@ -154,8 +156,10 @@ def test_file_mux_preserves_attachment_with_second_audio_input(source_media, tmp
         handle.setsampwidth(2)
         handle.setframerate(48000)
         handle.writeframes(np.zeros(48000, np.int16).tobytes())
-    result = mux_ad_file(source, ad_path, tmp_path / "file-mux.mkv")
-    assert len(probe(result).audio_streams) == 3
+    result = mux_ad_file(source, ad_path, tmp_path / "file-mux.mkv", title="Narration")
+    info = probe(result)
+    assert len(info.audio_streams) == 3
+    assert pick_ad_stream(info) == info.audio_streams[-1]
     extracted = tmp_path / "extracted-font.bin"
     _ffmpeg("-dump_attachment:t:0", extracted, "-i", result, "-map", "0:a:0", "-t", "0", "-f", "null", "-")
     assert extracted.read_bytes() == b"Fixture font attachment"

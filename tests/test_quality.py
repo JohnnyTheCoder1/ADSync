@@ -124,6 +124,10 @@ def test_qc_targets_use_fitted_output_coordinates_without_scanning_entire_final_
     assert targets["cut_times"] == [210.5, 230.5]
     assert targets["sparse_intervals"] == [(200.5, 210.5), (230.5, 240.5)]
     assert targets["terminal_intervals"] == [(600.5, 630.5)]
+    adjusted = report_targets(report, undo_nudge=True)
+    assert adjusted["cut_times"] == [210, 230]
+    assert adjusted["sparse_intervals"] == [(200, 210), (230, 240)]
+    assert adjusted["terminal_intervals"] == [(600, 630)]
 
 
 def test_output_qc_selects_appended_ad_and_correct_main_language():

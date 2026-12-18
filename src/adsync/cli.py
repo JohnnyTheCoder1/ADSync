@@ -239,15 +239,11 @@ def analyze(
     """Run analysis only — no final mux."""
     _validate_inputs(video, ad_audio)
 
-    config = SyncConfig(analysis_sr=analysis_sr, mode=mode, device=device.value, threads=threads, ad_stream=ad_stream)
-
-    from adsync._pipeline import run_pipeline
-
     _run_analysis(
         video_path=video,
         ad_path=ad_audio,
         output_path=None,
-        config=config,
+        settings=dict(analysis_sr=analysis_sr, mode=mode, device=device.value, threads=threads, ad_stream=ad_stream),
         report_path=report,
         debug_dir=None,
         keep_temp=False,
@@ -272,15 +268,11 @@ def debug(
     """Analysis + dump intermediates (WAVs, plots, anchors, segment maps)."""
     _validate_inputs(video, ad_audio)
 
-    config = SyncConfig(analysis_sr=analysis_sr, mode=mode, device=device.value, threads=threads, ad_stream=ad_stream)
-
-    from adsync._pipeline import run_pipeline
-
     _run_analysis(
         video_path=video,
         ad_path=ad_audio,
         output_path=None,
-        config=config,
+        settings=dict(analysis_sr=analysis_sr, mode=mode, device=device.value, threads=threads, ad_stream=ad_stream),
         report_path=workdir / "report.json",
         debug_dir=workdir,
         keep_temp=True,
@@ -322,10 +314,12 @@ def mux(
 @app.command()
 def devices() -> None:
     """Inspect CPU/RAM and verify CUDA with an actual FFT and normalization."""
+    from adsync import _native
     from adsync.hardware import detect_hardware
     profile = detect_hardware()
     gib = 1024 ** 3
     console.print(f"CPU: {profile.physical_cpus} physical cores, {profile.usable_cpus} usable logical CPUs", markup=False)
+    console.print("Rust CPU acceleration: " + ("enabled" if _native.kernels else "off"))
     console.print(f"RAM: {profile.available_memory_bytes / gib:.1f} GiB available / {profile.total_memory_bytes / gib:.1f} GiB total", markup=False)
     if profile.cuda_available:
         console.print(f"GPU: {profile.gpu_name}", markup=False)
@@ -337,14 +331,17 @@ def devices() -> None:
         console.print("CPU processing is available.")
 
 
-def _run_analysis(**kwargs):
+def _run_analysis(*, settings, **kwargs):
     from adsync._pipeline import run_pipeline
     try:
-        result = run_pipeline(**kwargs)
+        config = SyncConfig(**settings)
+        result = run_pipeline(config=config, **kwargs)
     except _USER_ERRORS as exc:
         console.print(f"Error: {exc}", markup=False)
         raise typer.Exit(2)
-    raise typer.Exit(0 if result.confidence >= kwargs["config"].confidence_threshold else 1)
+    if result.identity_check.get("status") == "fail":
+        raise typer.Exit(1)
+    raise typer.Exit(0 if result.confidence >= config.confidence_threshold else 1)
 
 
 def _validate_output(output: Path, *inputs: Path) -> None:

@@ -59,3 +59,18 @@ def test_explicit_ad_stream_wins():
 def test_main_audio_skips_description_tracks():
     info = _info(_stream(1, "Audio Description", visual_impaired=True, channels=6), _stream(2, "English", channels=6))
     assert pick_audio_stream(info, language="eng").index == 2
+
+
+@pytest.mark.parametrize("index, expected", [(None, (6, 48000)), (1, (2, 44100))])
+def test_season_memory_budget_uses_selected_stream(monkeypatch, index, expected):
+    from types import SimpleNamespace
+    from adsync.batch.cli import _probe_tasks
+    from adsync.config import SyncConfig
+
+    media = _info(_stream(1, "Main", sample_rate=44100), _stream(2, "Audio Description", channels=6))
+    media.video_streams = [StreamInfo(index=0, codec_type="video")]
+    monkeypatch.setattr("adsync.media.probe.probe", lambda _: media)
+    pair = SimpleNamespace(video_path="v.mkv", ad_path="ad.mkv", key=SimpleNamespace(label="S01E01"))
+    _, tasks, issues = _probe_tasks([pair], SyncConfig(ad_stream=index))
+    assert not issues
+    assert (tasks[0].channels, tasks[0].sample_rate) == expected

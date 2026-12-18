@@ -10,9 +10,8 @@ from typing import Callable
 from adsync.media.output import destination_publication_lock, sha256_file
 
 
-# Deliberately separate from the package version: semantic fixes invalidate
-# completed runs even while the development application remains at 0.1.0.
-ALGORITHM_REVISION = "2026-09-local-evidence-refined-boundaries-v2"
+# Timing changes can invalidate receipts between package releases.
+ALGORITHM_REVISION = "2026-12-waveform-insertions-v3"
 
 
 def same_processing_identity(previous: dict | None, current: dict) -> bool:
@@ -176,7 +175,8 @@ def execute_transaction(spec: dict, config, *, run_pipeline: Callable, verify_me
         video_proof = verify_video_preservation(Path(spec["video_path"]), local_output)
         qc["video_preservation"] = video_proof
         if video_proof.get("status") != "pass":
-            qc["status"] = "fail" if video_proof.get("status") == "fail" else "review"
+            if qc.get("status") != "fail":
+                qc["status"] = "fail" if video_proof.get("status") == "fail" else "review"
             qc.setdefault("failures", []).append("Original video stream was not verified as unchanged.")
         atomic_json(local_qc, qc)
         progress["local_qc_signature"] = content_signature(local_qc)

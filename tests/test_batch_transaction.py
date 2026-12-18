@@ -123,6 +123,13 @@ def test_final_report_contains_compact_qc_summary_and_valid_resume_signature(tra
     assert transaction.checks == 1
 
 
+def test_inconclusive_video_check_cannot_clear_a_failed_audio_check(transaction):
+    transaction.qc_status = "fail"
+    transaction.video_status = "review"
+    assert transaction.run() == 1
+    assert json.loads(Path(transaction.spec["qc_path"]).read_text())["status"] == "fail"
+
+
 def test_video_packet_mismatch_prevents_publication_even_when_audio_qc_passes(transaction):
     transaction.video_status = "fail"
     assert transaction.run() == 1

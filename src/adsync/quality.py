@@ -26,7 +26,7 @@ from adsync.quality_targets import QC_TARGETS_REVISION, raw_offset_windows
 from adsync.utils.subprocesses import ffmpeg_prefix, run_tool
 
 
-QC_POLICY_REVISION = "distributed-identity-local-signal-v6+" + QC_DECISION_POLICY_REVISION + "+" + QC_TARGETS_REVISION
+QC_POLICY_REVISION = "distributed-identity-local-signal-v7+" + QC_DECISION_POLICY_REVISION + "+" + QC_TARGETS_REVISION
 FEATURE_REVISION = "landmarks-1024-256-v1"
 
 
@@ -588,7 +588,7 @@ def verify_audio_sync(
     return evaluate_quality_policy(evidence, cut_times=supplied_cuts)
 
 
-def report_targets(report: Any) -> dict[str, Any]:
+def report_targets(report: Any, *, undo_nudge: bool = False) -> dict[str, Any]:
     """Map edit/sparse/terminal evidence from a sync report onto rendered time."""
     if report is None:
         return {}
@@ -630,6 +630,10 @@ def report_targets(report: Any) -> dict[str, Any]:
         for support in (debug.get("fingerprint") or {}).get("terminal_support") or []:
             terminal.append((support["boundary"] + support["offset"] + adjust,
                              support["last_time"] + support["offset"] + adjust))
+    if undo_nudge and (shift := float(data.get("offset_adjust") or 0)):
+        cuts = [t - shift for t in cuts]
+        sparse = [(a - shift, b - shift) for a, b in sparse]
+        terminal = [(a - shift, b - shift) for a, b in terminal]
     return {"cut_times": sorted(set(cuts)), "sparse_intervals": sparse, "terminal_intervals": terminal}
 
 
@@ -675,7 +679,7 @@ def verify_media_sync(path: Path, *, work_dir: Path | None = None, report: Any =
         ad = _remove_playback_nudge(ad, rate, report)
         if rate != other_rate:
             raise RuntimeError("QC decode sample rates disagree")
-        result = verify_audio_sync(main, ad, rate, **report_targets(report))
+        result = verify_audio_sync(main, ad, rate, **report_targets(report, undo_nudge=True))
     if before != (path.stat().st_size, path.stat().st_mtime_ns):
         result["status"] = "fail"
         result["failures"].append("Output changed during verification")
@@ -687,7 +691,7 @@ def verify_media_sync(path: Path, *, work_dir: Path | None = None, report: Any =
 def _remove_playback_nudge(ad: np.ndarray, sr: int, report: Any) -> np.ndarray:
     """Undo a deliberate --offset-adjust so timing is judged against what the user asked for."""
     data = report.model_dump() if hasattr(report, "model_dump") else (report or {})
-    shift = round(float(data.get("offset_adjust") or 0.0) * sr)
+    shift = max(-len(ad), min(len(ad), round(float(data.get("offset_adjust") or 0.0) * sr)))
     if shift > 0:
         return np.concatenate([ad[shift:], np.zeros(shift, ad.dtype)])
     if shift < 0:

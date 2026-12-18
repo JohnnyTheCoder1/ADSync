@@ -25,9 +25,10 @@ def default_state_dir(video: Path, ad: Path, output: Path) -> Path:
     return base / "ADSync" / "seasons" / key
 
 
-def _probe_tasks(pairs, analysis_sr: int):
+def _probe_tasks(pairs, config: SyncConfig):
     """Probe each source once, with a small bounded pool of ffprobe processes."""
     from adsync.hardware import TaskResources
+    from adsync.media.prep import pick_ad_stream
     from adsync.media.probe import probe
 
     def inspect(pair):
@@ -39,11 +40,11 @@ def _probe_tasks(pairs, analysis_sr: int):
         ad_duration = ad.duration or max((s.duration or 0 for s in ad.audio_streams), default=0)
         if min(video_duration, ad_duration) <= 0:
             raise ValueError(f"{pair.key.label}: could not determine positive media durations")
-        stream = ad.audio_streams[0]
+        stream = pick_ad_stream(ad, language=config.ad_language, index=config.ad_stream)
         return TaskResources(
             video_duration=video_duration, ad_duration=ad_duration,
             channels=stream.channels or 2, sample_rate=stream.sample_rate or 48000,
-            analysis_sr=analysis_sr,
+            analysis_sr=config.analysis_sr,
         )
 
     valid, tasks, issues = [], [], []
@@ -172,7 +173,7 @@ def season(
         from adsync.batch.runner import atomic_json, run_season
 
         hardware = detect_hardware(device=device)
-        pairs, tasks, probe_issues = _probe_tasks(pairs, analysis_sr)
+        pairs, tasks, probe_issues = _probe_tasks(pairs, config)
         for message in probe_issues:
             typer.echo(f"Review: {message}")
         if not pairs or (strict and probe_issues):

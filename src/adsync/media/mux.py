@@ -109,6 +109,7 @@ def _mux_ad_track(
         f"-b:a:{n_audio}", bitrate,
         f"-metadata:s:a:{n_audio}", f"language={language}",
         f"-metadata:s:a:{n_audio}", f"title={title}",
+        f"-disposition:a:{n_audio}", "visual_impaired",
         *plan.outputs,
         str(output_path),
     ]
@@ -248,6 +249,7 @@ def _mux_ad_file(
         f"-b:a:{n_audio}", bitrate,
         f"-metadata:s:a:{n_audio}", f"language={language}",
         f"-metadata:s:a:{n_audio}", f"title={title}",
+        f"-disposition:a:{n_audio}", "visual_impaired",
         *plan.outputs,
         str(output_path),
     ]

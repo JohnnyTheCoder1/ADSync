@@ -74,6 +74,17 @@ def test_withheld_output_exits_nonzero_and_says_so(tiny_video, tmp_path, monkeyp
     assert "No output written" in result.output
 
 
+@pytest.mark.parametrize("command", ["analyze", "debug"])
+def test_analysis_exit_status_reflects_identity_and_input_errors(command, tiny_video, monkeypatch):
+    report = SyncReport(mode="warp", confidence=.99, identity_check={"status": "fail"})
+    monkeypatch.setattr("adsync._pipeline.run_pipeline", lambda **kwargs: report)
+    args = [command, str(tiny_video), str(tiny_video)]
+    assert CliRunner().invoke(app, args).exit_code == 1
+    result = CliRunner().invoke(app, [*args, "--mode", "invalid"])
+    assert result.exit_code == 2
+    assert "mode" in result.output and "Traceback" not in result.output
+
+
 def test_bracketed_path_parts_survive_printing(capsys):
     report = SyncReport(mode="warp", confidence=0.95, output_path=r"D:\Movies\Alien [extended]\Alien [extended].AD.mkv",
                         warnings=["Check the [x265] release"])
