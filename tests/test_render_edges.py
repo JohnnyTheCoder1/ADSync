@@ -33,6 +33,15 @@ def test_warp_render_fades_both_sides_of_a_hole():
     assert _largest_step(out) <= 1.25 * _largest_step(y)
 
 
+def test_touching_video_ranges_never_play_a_sample_from_an_excluded_recap():
+    original = np.tile(np.array([.25, -.25], np.float32), SR * 5)
+    recap = np.tile(np.array([-.65, .65], np.float32), SR)
+    ad = np.r_[original[:4 * SR], recap, original[4 * SR:]]
+    fns = [PchipInterpolator([0., 4.], [0., 4.]), PchipInterpolator([6., 12.], [4., 10.])]
+    out = render_from_warp(ad, SR, fns, [(0., 4.), (6., 12.)], 10.)
+    np.testing.assert_allclose(out, original, atol=1e-6)
+
+
 def test_stitch_fades_both_sides_of_a_hole():
     y = _tone(20)
     out = stitch_segments(y, SR, [_segment(0.0, 10.0, 0.0), _segment(10.0, 20.0, 15.0)], 25.0)

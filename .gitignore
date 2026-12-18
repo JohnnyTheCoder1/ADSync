@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.pyd
+/native/target/
 .Python
 *.egg-info/
 *.egg

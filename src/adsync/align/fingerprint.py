@@ -14,7 +14,6 @@ This answers alignment questions the windowed correlator cannot ask:
 
 Landmarks are hashed from bed content (music/effects) and survive the
 narration overlaid on top of it, level shifts, EQ, and lossy re-encodes.
-All numpy; a 2 h pair fingerprints and matches in a few seconds.
 """
 
 from __future__ import annotations
@@ -29,6 +28,8 @@ from numpy.typing import NDArray
 from scipy.ndimage import maximum_filter
 from scipy.signal import butter, correlate, sosfiltfilt
 
+from adsync import _native
+from adsync.features.extract_basic import _centered_blocks
 from adsync.hardware import effective_thread_count, worker_initializer
 
 log = logging.getLogger("adsync")
@@ -292,37 +293,60 @@ def _recover_terminal_support(result, t_ad, t_vid, y_vid, y_ad, sr) -> None:
 # ── Internals ────────────────────────────────────────────────────────────────
 
 
+def _landmark_peaks(y: NDArray[np.floating], sr: int) -> tuple[NDArray, NDArray]:
+    """Keep the strongest local peaks in each second above the whole-track floor."""
+    bin_hz = sr / _N_FFT
+    lo_bin = max(1, int(_FMIN_HZ / bin_hz))
+    hi_bin = min(_N_FFT // 2 + 1, int(_FMAX_HZ / bin_hz))
+    frames = 1 + len(y) // _HOP
+    db = np.empty((frames, hi_bin - lo_bin), dtype=np.result_type(y.dtype, np.float32))
+    for columns, samples in _centered_blocks(y, _N_FFT, _HOP, frames):
+        fft = librosa.stft(samples, n_fft=_N_FFT, hop_length=_HOP, center=False)
+        np.abs(fft[lo_bin:hi_bin].T, out=db[columns])
+        del fft
+        db[columns] += 1e-10
+        np.log10(db[columns], out=db[columns])
+        db[columns] *= 20.
+
+    radius_f, radius_t = _PEAK_NEIGHBORHOOD
+    minimum = db.min()
+    frames_per_sec = sr / _HOP
+    seconds_per_block = max(1, int(4096 / frames_per_sec))
+    peaks = []
+    for second in range(0, int(np.ceil(frames / frames_per_sec)), seconds_per_block):
+        # Whole-second boundaries keep the density cap local, even on long, flat tones.
+        start = int(np.ceil(second * frames_per_sec))
+        end = min(frames, int(np.ceil((second + seconds_per_block) * frames_per_sec)))
+        if _native.kernels is not None and db.dtype == np.float32:
+            indices = _native.kernels.spectral_peaks(db, start, end, radius_f, radius_t, minimum)
+            t, f = np.divmod(indices, db.shape[1])
+        else:
+            lo, hi = max(0, start - radius_t), min(frames, end + radius_t)
+            nearby = maximum_filter(db[lo:hi], size=(2 * radius_t + 1, 2 * radius_f + 1))
+            block = db[start:end]
+            t, f = np.nonzero((block == nearby[start - lo:end - lo]) & (block > minimum))
+            t += start
+        mags = db[t, f]
+        bucket = (t / frames_per_sec).astype(np.int64)
+        order = np.lexsort((t, f, -mags, bucket))
+        keep = order[_running_rank(bucket[order]) < _PEAKS_PER_SEC]
+        keep = keep[np.argsort(t[keep], kind="stable")]
+        peaks.append((t[keep], f[keep], mags[keep]))
+
+    # The spectrum is no longer needed. Partition it in place for one track-wide floor.
+    floor = np.percentile(db, _FLOOR_PERCENTILE, overwrite_input=True)
+    time_idx, freq_idx, mags = (np.concatenate(parts) for parts in zip(*peaks))
+    above = mags > floor
+    return time_idx[above], freq_idx[above]
+
+
 def _landmarks(
     y: NDArray[np.floating],
     sr: int,
 ) -> tuple[NDArray[np.uint32], NDArray[np.float32]]:
     """Constellation → packed landmark hashes with anchor times (seconds)."""
-    S = np.abs(librosa.stft(y, n_fft=_N_FFT, hop_length=_HOP))
-    S_db = 20.0 * np.log10(S + 1e-10)
-    del S
-
-    bin_hz = sr / _N_FFT
-    lo_bin = max(1, int(_FMIN_HZ / bin_hz))
-    hi_bin = min(S_db.shape[0], int(_FMAX_HZ / bin_hz))
-    S_db = S_db[lo_bin:hi_bin]
-
-    local_max = S_db == maximum_filter(S_db, size=(2 * _PEAK_NEIGHBORHOOD[0] + 1,
-                                                   2 * _PEAK_NEIGHBORHOOD[1] + 1))
-    floor = np.percentile(S_db, _FLOOR_PERCENTILE)
-    freq_idx, time_idx = np.nonzero(local_max & (S_db > floor))
-    if len(time_idx) == 0:
-        return np.empty(0, np.uint32), np.empty(0, np.float32)
-    mags = S_db[freq_idx, time_idx]
-
-    # Cap density: keep the strongest peaks per one-second bucket
+    t, f = _landmark_peaks(y, sr)
     frames_per_sec = sr / _HOP
-    bucket = (time_idx / frames_per_sec).astype(np.int64)
-    order = np.lexsort((-mags, bucket))     # by bucket, magnitude descending
-    rank_in_bucket = _running_rank(bucket[order])
-    keep = order[rank_in_bucket < _PEAKS_PER_SEC]
-    keep = keep[np.argsort(time_idx[keep], kind="stable")]
-    t = time_idx[keep]
-    f = freq_idx[keep]
 
     # Pair each anchor with nearby later peaks via index shifts
     hashes: list[NDArray[np.uint32]] = []

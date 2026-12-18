@@ -26,8 +26,8 @@ def stitch_segments(
 
     Inserts silence for gaps, crossfades joins, and clamps the peak.  Accepts
     1-D (mono) or 2-D (channels, samples) input and returns the same layout.
-    An empty map yields silence for the video duration. Each retimed segment
-    is released after placement, without retaining a second full track.
+    An empty map yields silence for the video duration. Render into the final
+    track, saving only the previous audio needed for each crossfade.
     """
     crossfade_samples = int(crossfade_ms * sr / 1000)
     output_len = int(video_duration * sr)
@@ -48,42 +48,29 @@ def stitch_segments(
         if end <= dst_start:
             continue
 
-        chunk = retime_segment(y, sr, seg, out_start=dst_start, length=end - dst_start)
+        overlap = placed_end - dst_start
+        xf_len = min(crossfade_samples, max(0, overlap), end - dst_start)
+        chunk = output[..., dst_start:end]
+        previous = chunk[..., :xf_len].copy() if xf_len else None
+        retime_segment(y, sr, seg, out_start=dst_start, length=end - dst_start, out=chunk)
         chunk -= chunk.mean(axis=-1, keepdims=True).astype(np.float32)
 
-        overlap = placed_end - dst_start
-        if overlap > 0:
-            xf_len = min(crossfade_samples, overlap, chunk.shape[-1])
-            if xf_len > 0:
-                fade_in = np.linspace(0.0, 1.0, xf_len, dtype=np.float32)
-                fade_out = np.linspace(1.0, 0.0, xf_len, dtype=np.float32)
-                output[..., dst_start: dst_start + xf_len] *= fade_out
-                chunk[..., :xf_len] *= fade_in
-            # The new segment owns its destination range after the fade.
-            stale_end = min(placed_end, end)
-            if stale_end > dst_start + xf_len:
-                output[..., dst_start + xf_len: stale_end] = 0.0
-
+        if previous is not None:
+            chunk[..., :xf_len] *= np.linspace(0.0, 1.0, xf_len, dtype=np.float32)
+            chunk[..., :xf_len] += previous * np.linspace(1.0, 0.0, xf_len, dtype=np.float32)
         elif overlap < 0:
             # Silence before this segment: fade out what precedes it and fade this one in.
             fade = int(EDGE_FADE_MS * sr / 1000)
             fade_edges(output, max(0, placed_end - fade), placed_end, sr, head=False, tail=True)
             fade_edges(chunk, 0, chunk.shape[-1], sr, head=True, tail=False)
 
-        output[..., dst_start:end] += chunk
         placed_end = max(placed_end, end)
-        del chunk
 
     if 0 < placed_end < output_len:
         fade = int(EDGE_FADE_MS * sr / 1000)
         fade_edges(output, max(0, placed_end - fade), placed_end, sr, head=False, tail=True)
 
-    # Avoid allocating another full HQ-track array just to inspect its peak.
-    block = 30 * sr
-    peak = max(
-        float(np.max(np.abs(output[..., start:start + block])))
-        for start in range(0, output_len, block)
-    )
+    peak = max(float(output.max()), -float(output.min()))
     if peak > 0.99:
         output *= np.float32(0.99 / peak)
         log.debug("Normalized output peak from %.3f to 0.99", peak)

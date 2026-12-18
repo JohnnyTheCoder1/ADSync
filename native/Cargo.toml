@@ -1,0 +1,14 @@
+[package]
+name = "adsync-native"
+version = "1.42.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "adsync_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["abi3-py310"] }

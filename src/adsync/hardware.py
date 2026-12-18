@@ -181,8 +181,7 @@ def _memory_estimate(task: TaskResources) -> tuple[int, int]:
     # hashes/sort indices, and band copies. HQ loading starts after analysis
     # arrays are released, so these phase estimates need not be added together.
     analysis = (task.video_duration + task.ad_duration) * task.analysis_sr * 32
-    # Source + full video output + one full retimed segment can coexist in
-    # offset/drift mode. This is the maximum, even though warp uses small blocks.
+    # Allow for an additional full track during speed correction and HQ decoding.
     render = (
         task.ad_duration + task.video_duration + max(task.ad_duration, task.video_duration)
     ) * task.channels * task.sample_rate * 4

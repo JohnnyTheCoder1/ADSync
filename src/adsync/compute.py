@@ -1,8 +1,7 @@
 """Per-run CPU/CUDA correlation with float64 normalization and safe fallback.
 
-CuPy is optional and imported only when auto/CUDA is requested. Arrays returned
-to alignment code always live on the CPU; peak selection and interpolation keep
-their existing NumPy/SciPy implementations.
+CuPy is imported only for auto/CUDA. Both paths return CPU arrays, with
+optional Rust normalization for CPU correlations.
 """
 
 from __future__ import annotations
@@ -14,7 +13,10 @@ from typing import Callable
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.fft import irfft, next_fast_len, rfft
 from scipy.signal import fftconvolve as scipy_fftconvolve
+
+from adsync import _native
 
 log = logging.getLogger("adsync")
 
@@ -34,7 +36,7 @@ def sliding_window_energy(xp, region, length: int):
     cumulative = xp.empty(region.size + 1, dtype=xp.float64)
     cumulative[0] = 0.0
     xp.cumsum(region ** 2, out=cumulative[1:])
-    energy = cumulative[length:length + npos] - cumulative[:npos]
+    energy = region ** 2 if length == 1 else cumulative[length:length + npos] - cumulative[:npos]
     tolerance = 4 * np.finfo(np.float64).eps * region.size * float(cumulative[-1])
     return energy, energy > max(tolerance, 1e-20)
 
@@ -48,7 +50,20 @@ def _normalize(xp, raw, region, length: int, template_energy: float):
 def _cpu_normalized(
     region: NDArray, template: NDArray, template_energy: float,
 ) -> NDArray:
-    raw = scipy_fftconvolve(region, template[::-1], mode="valid")
+    if len(template) == 1:
+        return _normalize(np, region * template[0], region, 1, template_energy)
+    # Only complete overlaps are used, so circular wraparound falls outside the retained lags.
+    n = next_fast_len(len(region), real=True)
+    spectrum = rfft(region, n)
+    kernel = rfft(template, n)
+    np.conj(kernel, out=kernel)
+    spectrum *= kernel
+    del kernel
+    raw = irfft(spectrum, n, overwrite_x=True)[:len(region) - len(template) + 1]
+    del spectrum
+    if _native.kernels is not None and region.flags.c_contiguous and region.flags.aligned:
+        _native.kernels.normalize(region, raw, len(template), template_energy)
+        return raw.copy() if raw.size < n // 2 else raw
     return _normalize(np, raw, region, len(template), template_energy)
 
 
@@ -87,7 +102,7 @@ class _CudaEngine:
         with self._device, self._stream, cp.cuda.using_allocator(self._pool.malloc):
             r = cp.asarray(region, dtype=cp.float64)
             t = cp.asarray(template, dtype=cp.float64)
-            raw = self._fftconvolve(r, t[::-1], mode="valid")
+            raw = r * t[0] if t.size == 1 else self._fftconvolve(r, t[::-1], mode="valid")
             result = _normalize(cp, raw, r, t.size, template_energy)
             # Blocking copy completes all kernels before releasing the lock or
             # returning success, including asynchronous device error reporting.

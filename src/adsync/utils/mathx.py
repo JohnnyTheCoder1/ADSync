@@ -59,22 +59,28 @@ def catmull_rom_interp(
     ``len(pos)``.
     """
     n = src.shape[-1]
-    pos = np.clip(pos, 0.0, n - 1.0)
-    idx = pos.astype(np.int64)
-    np.clip(idx, 0, n - 2, out=idx)
-    u = (pos - idx).astype(np.float32)
-    p0 = src[..., np.maximum(idx - 1, 0)]
-    p1 = src[..., idx]
-    p2 = src[..., idx + 1]
-    p3 = src[..., np.minimum(idx + 2, n - 1)]
-    u2 = u * u
-    u3 = u2 * u
-    out[...] = 0.5 * (
-        2.0 * p1
-        + (p2 - p0) * u
-        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
-        + (3.0 * (p1 - p2) + (p3 - p0)) * u3
-    )
+    if n == 1:
+        out[...] = src
+        return out
+    # Share positions across channels and keep the four sample gathers in cache.
+    channels = [(src[i], out[i]) for i in np.ndindex(src.shape[:-1])]
+    block = 16384
+    for start in range(0, len(pos), block):
+        span = slice(start, start + block)
+        x = np.clip(pos[span], 0.0, n - 1.0)
+        idx = np.minimum(x.astype(np.intp), n - 2)
+        u = (x - idx).astype(np.float32)
+        u2 = u * u
+        u3 = u2 * u
+        i0, i2, i3 = np.maximum(idx - 1, 0), idx + 1, np.minimum(idx + 2, n - 1)
+        for channel, dest in channels:
+            p0, p1, p2, p3 = channel[i0], channel[idx], channel[i2], channel[i3]
+            dest[span] = 0.5 * (
+                2.0 * p1
+                + (p2 - p0) * u
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
+                + (3.0 * (p1 - p2) + (p3 - p0)) * u3
+            )
     return out
 
 

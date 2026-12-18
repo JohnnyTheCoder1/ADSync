@@ -21,6 +21,8 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 
+from adsync import _native
+from adsync.hardware import effective_thread_count
 from adsync.utils.mathx import catmull_rom_interp, fade_edges
 
 log = logging.getLogger("adsync")
@@ -49,7 +51,7 @@ def render_from_warp(
 ) -> NDArray[np.floating]:
     """Render the synced AD waveform using continuous warp function(s)."""
     output_len = int(video_duration * sr)
-    y_ad = np.ascontiguousarray(y_ad, dtype=np.float32)
+    y_ad = np.asarray(y_ad, dtype=np.float32)
     ad_len = y_ad.shape[-1]
 
     if y_ad.ndim == 1:
@@ -57,6 +59,8 @@ def render_from_warp(
     else:
         output = np.zeros((y_ad.shape[0], output_len), dtype=np.float32)
 
+    if not output_len or not ad_len:
+        return output
     if len(warp_fns) == 1:
         _render_single_segment(
             y_ad, sr, warp_fns[0], segment_ranges[0],
@@ -72,7 +76,7 @@ def render_from_warp(
     if np.any(np.abs(dc) > 1e-6):
         output -= dc.astype(np.float32)
 
-    peak = float(np.max(np.abs(output)))
+    peak = max(float(output.max()), -float(output.min()))
     if peak > 0.99:
         output *= np.float32(0.99 / peak)
         log.debug("Normalized output peak from %.3f to 0.99", peak)
@@ -94,7 +98,7 @@ def _render_single_segment(
     vid_start = max(0.0, float(warp_fn(segment_range[0])))
     vid_end = min(video_duration, float(warp_fn(segment_range[1])))
     valid_lo = max(0, math.ceil(vid_start * sr))
-    valid_hi = min(output.shape[-1], math.floor(vid_end * sr) + 1)
+    valid_hi = min(output.shape[-1], math.ceil(vid_end * sr))
 
     block = sr * _BLOCK_SECONDS
     for start in range(valid_lo, valid_hi, block):
@@ -118,9 +122,7 @@ def _render_multi_segment(
     crossfade_samples = int(crossfade_ms * sr / 1000)
     output_len = output.shape[-1]
     block = sr * _BLOCK_SECONDS
-    buf_shape = (y_ad.shape[0], block) if y_ad.ndim == 2 else (block,)
-    buf = np.empty(buf_shape, dtype=np.float32)
-    placed: list[tuple[int, int]] = []
+    placed_end = 0
 
     spans = []
     for warp_fn, seg_range in zip(warp_fns, segment_ranges):
@@ -130,39 +132,26 @@ def _render_multi_segment(
         if vid_end <= vid_start:
             continue
         out_start = max(0, min(output_len, math.ceil(vid_start * sr)))
-        out_end = max(0, min(output_len, math.floor(vid_end * sr) + 1))
+        out_end = max(0, min(output_len, math.ceil(vid_end * sr)))
         if out_end > out_start:
             spans.append((warp_fn, seg_range, out_start, out_end))
 
     for k, (warp_fn, seg_range, out_start, out_end) in enumerate(spans):
         inverse_fn = _invert_pchip(warp_fn, seg_range, video_duration)
 
-        xf_len = 0
-        fade_in: NDArray[np.float32] | None = None
-        if placed:
-            overlap = placed[-1][1] - out_start
-            if overlap > 0:
-                xf_len = min(crossfade_samples, overlap, out_end - out_start)
-                if xf_len > 0:
-                    t = np.linspace(0.0, np.pi, xf_len, dtype=np.float32)
-                    output[..., out_start:out_start + xf_len] *= 0.5 * (1.0 + np.cos(t))
-                    fade_in = 0.5 * (1.0 - np.cos(t))
-                # Segment video claims may overlap past the crossfade (chain
-                # tolerance); the stale tail would play doubled under this
-                # segment's render.  This segment owns the range — silence it.
-                stale_end = min(placed[-1][1], out_end)
-                if stale_end > out_start + xf_len:
-                    output[..., out_start + xf_len: stale_end] = 0.0
+        overlap = placed_end - out_start
+        xf_len = min(crossfade_samples, max(0, overlap), out_end - out_start)
+        edge = output[..., out_start:out_start + xf_len]
+        previous = edge.copy() if xf_len else None
 
         for start in range(out_start, out_end, block):
             end = min(start + block, out_end)
-            chunk = buf[..., : end - start]
-            _interp_into(y_ad, sr, inverse_fn, chunk, start, end)
-            if fade_in is not None and start == out_start:
-                chunk[..., :xf_len] *= fade_in
-            output[..., start:end] += chunk
-
-        placed.append((out_start, out_end))
+            _interp_into(y_ad, sr, inverse_fn, output[..., start:end], start, end)
+        if previous is not None:
+            ramp = np.cos(np.linspace(0., np.pi, xf_len, dtype=np.float32))
+            edge *= 0.5 * (1.0 - ramp)
+            edge += previous * (0.5 * (1.0 + ramp))
+        placed_end = max(placed_end, out_end)
 
         # Fix pitch inside stretch regions (skip the inter-segment crossfade
         # zone — its faded contribution can't be reconstructed exactly).
@@ -171,8 +160,7 @@ def _render_multi_segment(
         )
         # Edges next to silence fade; overlapping neighbours crossfade instead.
         next_start = spans[k + 1][2] if k + 1 < len(spans) else output_len
-        fade_edges(output, out_start, out_end, sr,
-                   head=fade_in is None and out_start > 0, tail=next_start >= out_end and out_end < output_len)
+        fade_edges(output, out_start, out_end, sr, head=overlap < 0, tail=next_start > out_end)
 
 
 def _interp_into(
@@ -183,6 +171,12 @@ def _interp_into(
     out_start: int,
     out_end: int,
 ) -> None:
+    if _native.kernels is not None and y_ad.flags.aligned:
+        _native.kernels.render_warp(
+            np.atleast_2d(y_ad), np.atleast_2d(dest), (out_start, sr, effective_thread_count()),
+            inverse_fn.x, inverse_fn.c,
+        )
+        return
     t = np.arange(out_start, out_end, dtype=np.float64)
     t /= sr
     src = inverse_fn(t)

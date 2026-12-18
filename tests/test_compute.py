@@ -22,7 +22,7 @@ def _reference(region, template):
     ])
 
 
-@pytest.mark.parametrize("sizes", [(97, 13), (53, 53), (128, 32)])
+@pytest.mark.parametrize("sizes", [(97, 13), (53, 53), (128, 32), (125, 124), (243, 1)])
 def test_cpu_correlation_matches_direct_normalized_dot_products(sizes):
     backend = _compute().CorrelationBackend("cpu")
     rng = np.random.default_rng(22)

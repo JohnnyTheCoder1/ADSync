@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "adsync-native"
+dynamic = ["version"]
+description = "Optional CPU acceleration for ADSync"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["numpy>=1.24,<3"]
+
+[tool.maturin]
+locked = true
