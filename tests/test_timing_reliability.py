@@ -105,6 +105,40 @@ def test_waveform_corroboration_rejects_silence_and_wrong_content():
     assert _terminal_waveform_support(video, source, sr, 2, 4, -1) is None
 
 
+@pytest.mark.parametrize("start, duration", [(61., 15.), (60.123, 8.35)])
+def test_inserted_recap_does_not_replace_or_stretch_the_shared_audio(start, duration):
+    from adsync.align.refine import locate_insertions
+    from adsync.rebuild.warp_render import render_from_warp
+
+    sr = 4000
+    video = np.random.default_rng(42).normal(0, .1, sr * 120).astype(np.float32)
+    split = round(start * sr)
+    ad = np.r_[video[:split], video[10 * sr:10 * sr + round(duration * sr)], video[split:]]
+    path = [_point(t, 0 if t < start + duration / 2 else -duration,
+                   .05 if start + 3 < t < start + duration - 3 else .8)
+            for t in range(4, int(len(ad) / sr) - 4, 2)]
+    insertions = locate_insertions(path, video, ad, sr)
+    fns, ranges, wp = fit_warp_function(path, len(ad) / sr, 120, insertions=insertions)
+    assert wp.dropped_segments == 0
+    assert len(ranges) == 2
+    assert ranges[0][1] == pytest.approx(start, abs=.5 / sr)
+    assert ranges[1][0] == pytest.approx(start + duration, abs=.5 / sr)
+    rendered = render_from_warp(ad, sr, fns, ranges, 120)
+    for section in (slice(0, split - 100), slice(split + 100, None)):
+        assert np.corrcoef(video[section], rendered[section])[0, 1] > .9999
+
+
+def test_unsupported_negative_jump_cannot_remove_audio():
+    from adsync.align.refine import locate_insertions
+
+    sr = 4000
+    rng = np.random.default_rng(35)
+    path = [_point(t, 0 if t < 40 else -15) for t in range(0, 80, 2)]
+    video = rng.normal(0, .1, sr * 80)
+    for ad in (np.zeros_like(video), rng.normal(0, .1, len(video)), video):
+        assert not locate_insertions(path, video, ad, sr)
+
+
 @pytest.mark.parametrize("matching_audio", [True, False])
 def test_terminal_promotion_requires_independent_audio(matching_audio):
     from adsync.align.fingerprint import _recover_terminal_support

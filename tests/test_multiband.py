@@ -14,10 +14,30 @@ import pytest
 from scipy.signal import butter, sosfilt
 
 from adsync.align.candidate_lattice import build_candidate_lattice
+from adsync.align.anchors import find_anchors
 from adsync.features.extract_basic import extract_basic_features
+from adsync.models import FeatureBundle
 
 SR = 16000
 OFFSET = -5.0  # AD delayed 5 s relative to video
+
+
+def test_one_complete_window_can_match_either_search_boundary():
+    rng = np.random.default_rng(42)
+    clip = rng.normal(size=800)
+
+    def features(onset):
+        return FeatureBundle(sr=100, hop_length=1, duration=len(onset) / 100,
+                             rms=np.ones_like(onset), onset=onset,
+                             mel=np.zeros((8, len(onset))), mfcc=np.zeros((2, len(onset))))
+
+    ad = features(clip)
+    video = features(np.r_[clip, rng.normal(size=100), clip])
+    windows = build_candidate_lattice(video, ad, threads=1)
+    assert len(windows) == 1
+    assert sorted(c.offset_sec for c in windows[0].candidates) == pytest.approx([0, 9])
+    anchors = find_anchors(ad, ad)
+    assert [(a.source_time, a.target_time) for a in anchors] == [(4, 4)]
 
 
 def _make_pair(narration: bool):

@@ -113,7 +113,7 @@ def build_candidate_lattice(
     narration_lo = int(np.searchsorted(mel_freqs, 100.0))
     narration_hi = max(narration_lo + 1, int(np.searchsorted(mel_freqs, 4000.0)))
 
-    ad_positions = list(range(0, len(ad) - win_samples, step_samples))
+    ad_positions = range(0, len(ad) - win_samples + 1, step_samples)
     total_windows = len(ad_positions)
 
     def _one_window(ad_start: int) -> CandidateWindow:
@@ -200,33 +200,13 @@ def build_candidate_lattice(
                 energy=float(ad_energy),
             )
         norm_corr /= weight_sum
-        n_pos = len(norm_corr)
-
-        mean_corr = float(np.mean(np.abs(norm_corr)))
-        peak_indices, _ = find_peaks(norm_corr, distance=min_peak_dist)
-
-        if len(peak_indices) == 0:
-            best_idx = int(np.argmax(norm_corr))
-            if norm_corr[best_idx] >= min_score:
-                peak_indices = np.array([best_idx])
-            else:
-                return CandidateWindow(
-                    source_center=ad_center_sec,
-                    candidates=[],
-                    speech_score=0.0,
-                    energy=float(ad_energy),
-                )
-
-        peak_scores = norm_corr[peak_indices]
-        top_order = np.argsort(-peak_scores)[:max_candidates]
-        top_indices = peak_indices[top_order]
-        top_scores = peak_scores[top_order]
-
-        mask = top_scores >= min_score
-        top_indices = top_indices[mask]
-        top_scores = top_scores[mask]
-
-        if len(top_indices) == 0:
+        # find_peaks needs a neighbour on each side, even at the first and last legal lag.
+        pad = norm_corr[0] >= min_score or norm_corr[-1] >= min_score
+        scores = np.pad(norm_corr, 1, constant_values=-np.inf) if pad else norm_corr
+        peaks, _ = find_peaks(scores, height=min_score, distance=min_peak_dist)
+        if pad:
+            peaks -= 1
+        if not len(peaks):
             return CandidateWindow(
                 source_center=ad_center_sec,
                 candidates=[],
@@ -235,6 +215,9 @@ def build_candidate_lattice(
             )
 
         # Build candidates with parabolic refinement and quality metrics
+        mean_corr = float(np.mean(np.abs(norm_corr)))
+        top_indices = peaks[np.argsort(-norm_corr[peaks])[:max_candidates]]
+        top_scores = norm_corr[top_indices]
         candidates: list[OffsetCandidate] = []
         best_peak_score = float(top_scores[0])
         second_best = float(top_scores[1]) if len(top_scores) > 1 else 0.0
@@ -271,7 +254,7 @@ def build_candidate_lattice(
                 offset_sec=offset_sec,
                 score=score,
                 peak_sharpness=sharpness,
-                peak_ratio=ratio if rank == 0 else ratio,
+                peak_ratio=ratio,
             ))
 
         # Speech-likeness score from mel spectrogram

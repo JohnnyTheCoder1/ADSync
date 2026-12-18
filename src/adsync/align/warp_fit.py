@@ -18,6 +18,7 @@ from adsync.models import WarpPath, WarpPoint
 
 if TYPE_CHECKING:
     from adsync.align.fingerprint import TerminalSupport
+    from adsync.align.refine import Insertion
 
 log = logging.getLogger("adsync")
 
@@ -39,6 +40,7 @@ def fit_warp_function(
     min_anchor_density: float = 1 / 30,  # per second
     discontinuity_threshold: float = 2.0,
     terminal_support: list[TerminalSupport] | None = None,
+    insertions: list[Insertion] | None = None,
 ) -> tuple[list[PchipInterpolator], list[tuple[float, float]], WarpPath]:
     """Fit monotone PCHIP warp function(s) through the decoded path.
 
@@ -54,6 +56,8 @@ def fit_warp_function(
         Minimum anchor density in points per second.
     discontinuity_threshold : float
         Offset jump (seconds) between consecutive points to split segments.
+    insertions : list[Insertion] | None
+        Waveform-confirmed source ranges with no corresponding video time.
 
     Returns
     -------
@@ -78,6 +82,7 @@ def fit_warp_function(
             body, support.boundary, video_duration,
             anchor_fraction=anchor_fraction, min_anchor_density=min_anchor_density,
             discontinuity_threshold=discontinuity_threshold,
+            insertions=[s for s in insertions or [] if s.ad_end < support.body_time],
         )
         fns.append(PchipInterpolator(
             [support.boundary, ad_duration],
@@ -98,6 +103,14 @@ def fit_warp_function(
         fn = PchipInterpolator([0.0, ad_duration], [0.0, ad_duration])
         wp = WarpPath(points=[], anchor_points=[], path_cost=0.0, mean_confidence=0.0)
         return [fn], [(0.0, ad_duration)], wp
+
+    skipped = set()
+    for edit in insertions or []:
+        path = [p for p in path if p.source_time < edit.ad_start - .05] + [
+            WarpPoint(source_time=t, target_time=edit.video_time, confidence=edit.score)
+            for t in (edit.ad_start, edit.ad_end)
+        ] + [p for p in path if p.source_time > edit.ad_end + .05]
+        skipped.add((edit.ad_start, edit.ad_end))
 
     # ── Step 1: Segment the path at discontinuities ────────────────────
     segments = _split_at_discontinuities(path, discontinuity_threshold, log_jumps=False)
@@ -190,7 +203,7 @@ def fit_warp_function(
         for i in range(len(segment_ranges) - 1):
             a_start, a_end = segment_ranges[i]
             b_start, b_end = segment_ranges[i + 1]
-            if b_start > a_end:
+            if b_start > a_end and (a_end, b_start) not in skipped:
                 mid = 0.5 * (a_end + b_start)
                 segment_ranges[i] = (a_start, mid)
                 segment_ranges[i + 1] = (mid, b_end)

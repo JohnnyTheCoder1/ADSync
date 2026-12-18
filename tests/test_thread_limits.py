@@ -104,10 +104,8 @@ def test_lattice_obeys_explicit_worker_limit_without_changing_matches(monkeypatc
         features, features, threads=2, window_sec=2., step_sec=1., search_radius_sec=1.,
     )
     assert used == [2]
-    assert len(lattice) == 38
-    # The first window's true match is at a search boundary; the existing
-    # peak picker excludes boundaries when interior peaks are present.
-    assert all(w.candidates and abs(w.candidates[0].offset_sec) < .001 for w in lattice[1:])
+    assert [w.source_center for w in lattice] == list(range(1, 40))
+    assert all(w.candidates and abs(w.candidates[0].offset_sec) < .001 for w in lattice)
 
 
 def test_fingerprint_pool_honors_one_thread_worker_budget(monkeypatch):

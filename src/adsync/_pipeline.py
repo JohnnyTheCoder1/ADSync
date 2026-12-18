@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 
 from adsync.config import SyncConfig
@@ -137,6 +138,7 @@ def run_pipeline(
                     if artifact is not None and set(artifact) == {"audio"} and artifact["audio"].ndim == 1:
                         cached_audio[index] = artifact["audio"]
                         log.info("Analysis audio cache hit: %s", source.name)
+                    del artifact
 
         # Run independent uncached extractions in parallel.
         from concurrent.futures import ThreadPoolExecutor
@@ -202,6 +204,7 @@ def run_pipeline(
             ad_feat_future = pool.submit(features_for, y_ad, 1)
             vid_feat = vid_feat_future.result()
             ad_feat = ad_feat_future.result()
+        del vid_feat_future, ad_feat_future
 
         if debug_dir:
             _save_debug_features(vid_feat, ad_feat, workdir)
@@ -388,9 +391,8 @@ def run_pipeline(
         warp_segment_ranges = None
         warp_path_result = None
         fp_anchor_windows = 0
-        timing_debug: dict = {"policy_revision": "measured-cuts-terminal-v1"}
+        timing_debug: dict = {"policy_revision": "measured-cuts-insertions-v2"}
         if fp is not None:
-            from dataclasses import asdict
             timing_debug["fingerprint"] = {
                 "raw_match_count": fp.n_matches,
                 "raw_bucket_support": fp.raw_bucket_support,
@@ -504,15 +506,21 @@ def run_pipeline(
                 timing_debug["pre_vetting_path"] = [p.model_dump() for p in warp_points]
 
                 log.info("Step 8.5/12: Fitting continuous warp function")
+                from adsync.align.refine import locate_insertions, refine_warp_boundaries
+                insertions = locate_insertions(
+                    warp_points, y_vid, y_ad, sr, threshold=config.warp_discontinuity_threshold,
+                )
+                if insertions:
+                    timing_debug["ad_insertions"] = [asdict(edit) for edit in insertions]
                 warp_fns, warp_segment_ranges, warp_path_result = fit_warp_function(
                     warp_points, ad_duration, video_duration,
                     anchor_fraction=config.warp_anchor_fraction,
                     discontinuity_threshold=config.warp_discontinuity_threshold,
                     terminal_support=fp.terminal_support if fp is not None else None,
+                    insertions=insertions,
                 )
                 warp_path_result.path_cost = warp_cost
                 timing_debug["post_vetting_path"] = [p.model_dump() for p in warp_path_result.points]
-                from adsync.align.refine import refine_warp_boundaries
                 timing_debug["boundary_refinement"] = refine_warp_boundaries(
                     warp_fns, warp_segment_ranges, warp_path_result, y_vid, y_ad, sr,
                 )
@@ -670,6 +678,7 @@ def run_pipeline(
                     y_ad_hq, hq_sr, segments, hq_video_duration,
                     crossfade_ms=config.crossfade_ms,
                 )
+            del y_ad_hq
 
             if debug_dir:
                 log.info("Step 10/12: Exporting debug WAV")

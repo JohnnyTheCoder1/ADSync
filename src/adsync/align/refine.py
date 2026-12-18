@@ -3,13 +3,104 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
 from adsync.align.fingerprint import _terminal_waveform_support
+from adsync.models import WarpPoint
 
 log = logging.getLogger("adsync")
+
+
+@dataclass(frozen=True)
+class Insertion:
+    ad_start: float
+    ad_end: float
+    video_time: float
+    score: float
+
+
+def locate_insertions(path: list[WarpPoint], y_vid, y_ad, sr, *, threshold=2.0) -> list[Insertion]:
+    """Confirm AD-only spans before overlapping match windows can disqualify an entire scene."""
+    from adsync.align.warp_fit import _SYNTH_CONF
+
+    measured = [p for p in path if p.confidence > _SYNTH_CONF]
+    found = []
+    for i, left in enumerate(measured[:-1]):
+        if found and left.source_time < found[-1].ad_end:
+            continue
+        right = measured[i + 1]
+        before = left.target_time - left.source_time
+        if before - (right.target_time - right.source_time) <= threshold:
+            continue
+        # 3 AM. Previously on ADSync, the recap matched the scene it was recapping.
+        j = i + 1
+        while j < len(measured) and measured[j].target_time < left.target_time - 8:
+            j += 1
+        if j == len(measured):
+            continue
+        right = measured[j]
+        after = right.target_time - right.source_time
+        if before - after <= threshold or right.target_time - left.target_time > 20:
+            continue
+        match = _insertion_boundary(y_vid, y_ad, sr, left, right, before, after)
+        if (match and match.ad_end - match.ad_start > threshold
+                and (not found or match.ad_start > found[-1].ad_end)):
+            found.append(match)
+    return found
+
+
+def _insertion_boundary(video, ad, sr, left, right, before, after) -> Insertion | None:
+    from adsync.quality import waveform_correlation
+
+    lo = round((min(left.target_time, right.target_time) - 2) * sr)
+    hi = round((max(left.target_time, right.target_time) + 2) * sr)
+    guard = round(.1 * sr)
+    if lo < 2 * sr + guard or hi + 2 * sr + guard > len(video):
+        return None
+
+    aligned = [video[lo:hi]]
+    shifts = []
+    for offset, start in ((before, lo - 2 * sr), (after, hi)):
+        shift = round(offset * sr)
+        a, b = start - guard, start + 2 * sr + guard
+        if a - shift < 0 or b - shift > len(ad):
+            return None
+        evidence = waveform_correlation(video[a:b], ad[a - shift:b - shift], sr, guard_sec=.1)
+        if evidence["status"] != "strong" or evidence["score"] < .5:
+            return None
+        shift += round(evidence["lag_sec"] * sr)
+        if lo - shift < 0 or hi - shift > len(ad):
+            return None
+        aligned.append(ad[lo - shift:hi - shift])
+        shifts.append(shift)
+
+    # Find the switch between the two placements using normalized 10 ms blocks.
+    block = max(1, round(sr * .01))
+    frames = np.asarray(aligned, dtype=np.float64)[:, :(hi - lo) // block * block].reshape(3, -1, block)
+    frames -= frames.mean(axis=2, keepdims=True)
+    frames /= np.maximum(np.linalg.norm(frames, axis=2, keepdims=True), 1e-6)
+    a, b = np.einsum("ij,kij->ki", frames[0], frames[1:])
+    split = int(np.argmax(np.cumsum(a - b))) + 1
+    if split < 50 or split + 50 > len(a):
+        return None
+    pre, post = slice(split - 50, split), slice(split, split + 50)
+    score = float(min(a[pre].mean(), b[post].mean()))
+    if score < .5 or max(b[pre].mean(), a[post].mean()) > score - .3:
+        return None
+    cut = lo + split * block
+    if score > .8:
+        # A partial block of recap audio can click at the join. Compare the two fits sample by sample.
+        center = split * block
+        x, first, second = (part[center - block:center + block].astype(np.float64) for part in aligned)
+        errors = []
+        for signal, side in ((first, slice(None, block)), (second, slice(block, None))):
+            gain = np.dot(x[side], signal[side]) / max(np.dot(signal[side], signal[side]), 1e-12)
+            errors.append((x - gain * signal) ** 2)
+        cut += int(np.argmin(np.r_[0., np.cumsum(errors[0] - errors[1])])) - block
+    return Insertion((cut - shifts[0]) / sr, (cut - shifts[1]) / sr, cut / sr, score)
 
 
 def refine_warp_boundaries(warp_fns, segment_ranges, warp_path, y_vid, y_ad, sr) -> list[dict]:

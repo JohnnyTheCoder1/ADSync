@@ -48,7 +48,7 @@ def find_anchors(
     search_frames = int(search_radius_sec / spf)
 
     raw_anchors: list[Anchor] = []
-    ad_positions = list(range(0, len(ad) - win_frames, step_frames))
+    ad_positions = range(0, len(ad) - win_frames + 1, step_frames)
     total_windows = len(ad_positions)
 
     for step_i, ad_start in enumerate(ad_positions):
